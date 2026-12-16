@@ -25,6 +25,14 @@ mphot.precision module
    :undoc-members:
    :show-inheritance:
 
+mphot.psf module
+----------------
+
+.. automodule:: mphot.psf
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 mphot.gaia module
 -----------------
 

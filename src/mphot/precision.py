@@ -14,11 +14,17 @@ from mphot.constants import (
 )
 from mphot.grid import generate_grids, interpolate_grid, load_grids
 from mphot.paths import DATAFILES_DIR, grid_path
+from mphot.psf import aperture_fraction, star_shape
 from mphot.utils import gaussian, interpolate_dfs
 
 
 def _peak_pixel_rate(
-    fwhm: float, N_star: float, N_sky: float, N_dc: float, plate_scale: float
+    fwhm: float,
+    N_star: float,
+    N_sky: float,
+    N_dc: float,
+    plate_scale: float,
+    psf_peak: float | None = None,
 ) -> float:
     """
     Electron rate of the brightest pixel of the point spread function.
@@ -29,10 +35,14 @@ def _peak_pixel_rate(
         N_sky (float): Number of sky counts.
         N_dc (float): Number of dark current counts.
         plate_scale (float): Plate scale in arcseconds per pixel.
+        psf_peak (float, optional): Fraction of the star counts in the brightest pixel. If None, it comes from a Gaussian with this fwhm. Default is None.
 
     Returns:
         float: Electrons per second collected by the central pixel.
     """
+
+    if psf_peak is not None:
+        return N_star * psf_peak + (N_sky + N_dc)
 
     sigma_IR = (fwhm / plate_scale) / 2.355  # in pix
 
@@ -90,6 +100,7 @@ def integration_time(
     plate_scale: float,
     well_depth: float,
     well_fill: float,
+    psf_peak: float | None = None,
 ) -> float:
     """
     Calculate the integration time for a given set of parameters.
@@ -103,13 +114,14 @@ def integration_time(
         plate_scale (float): Plate scale in arcseconds per pixel.
         well_depth (float): Maximum well depth of the detector.
         well_fill (float): Fraction of the well depth to be filled.
+        psf_peak (float, optional): Fraction of the star counts in the brightest pixel. If None, it comes from a Gaussian with this fwhm. Default is None.
 
     Returns:
         float: Calculated integration time.
     """
 
     return (well_depth * well_fill) / _peak_pixel_rate(
-        fwhm, N_star, N_sky, N_dc, plate_scale
+        fwhm, N_star, N_sky, N_dc, plate_scale, psf_peak
     )
 
 
@@ -216,6 +228,19 @@ def get_precision(
             - "sky_factor": float, optional, the sky brightness relative to
               the Paranal sky model, for example 5 at a light-polluted site.
               Default is 1.
+            - "psf_peak": float, optional, the fraction of the light of the
+              star in its brightest detector pixel. Default is the value for
+              a Gaussian with this seeing.
+            - "psf": 2D array, optional, an image of a star on the detector
+              pixels, without sky. Its scale is not important, because mphot
+              divides it by its sum. It gives the brightest pixel and the
+              fraction of the light in the aperture. Make it wide enough to
+              contain the faint wings, because light out of the array is not
+              counted. Give "psf" or "psf_peak", not both.
+
+            The star shape is for one value of the seeing. If "seeing"
+            changes, change the star shape too. Without "psf", all the light
+            of the star is in the aperture.
 
         Teff (float):
             Effective temperature of the star in Kelvin.
@@ -255,8 +280,10 @@ def get_precision(
                 Precision of the binned image
             components : dict
                 Various components used in the calculation. Values per pixel
-                are for one image pixel, except the well depth and the well
-                fill, which are for one detector pixel.
+                are for one image pixel, except the well depth, the well fill
+                and the peak pixel fraction, which are for one detector pixel.
+                "N_star [e/s]" is all the light of the star, and "aperture
+                fraction" is the part of it in the aperture.
     """
 
     props = props.copy()
@@ -278,6 +305,7 @@ def get_precision(
     pwv = props_sky["pwv"]
     airmass = props_sky["airmass"]
     fwhm = props_sky["seeing"]
+    psf, psf_peak = star_shape(props_sky)
 
     airmass_paranal = convert_airmass(airmass, h)
 
@@ -322,6 +350,7 @@ def get_precision(
         plate_scale,
         well_depth,
         well_fill,
+        psf_peak,
     )
 
     if exp_time is not None or (t < min_exp or t > max_exp):
@@ -333,26 +362,34 @@ def get_precision(
         if exp_time is not None:
             t = exp_time
 
-        well_fill_value = t * _peak_pixel_rate(fwhm, N_star, N_sky, N_dc, plate_scale)
+        well_fill_value = t * _peak_pixel_rate(
+            fwhm, N_star, N_sky, N_dc, plate_scale, psf_peak
+        )
         well_fill = well_fill_value / well_depth
 
     npix = np.pi * ap**2
     N_sky_image = N_sky * k**2
 
+    # The aperture radius is in image pixels, the psf in detector pixels. Only
+    # the light in the aperture counts for the noise. All of it counts for the
+    # saturation above.
+    in_aperture = 1.0 if psf is None else aperture_fraction(psf, ap * k)
+    N_ap = N_star * in_aperture
+
     if scn is None:
         scn = scintillation_noise(
-            r0, t, N_star, h=h, C=C, airmass=airmass
+            r0, t, N_ap, h=h, C=C, airmass=airmass
         )  # use unconverted airmass here
 
     precision = np.sqrt(
-        N_star * t + scn**2 + npix * (N_sky_image * t + N_dc_image * t + N_rn_image**2)
-    ) / (N_star * t)
+        N_ap * t + scn**2 + npix * (N_sky_image * t + N_dc_image * t + N_rn_image**2)
+    ) / (N_ap * t)
 
-    precision_star = 1 / np.sqrt(N_star * t)
-    precision_scn = np.sqrt(scn**2) / (N_star * t)
-    precision_sky = np.sqrt(npix * (N_sky_image * t)) / (N_star * t)
-    precision_dc = np.sqrt(npix * (N_dc_image * t)) / (N_star * t)
-    precision_rn = np.sqrt(npix * (N_rn_image**2)) / (N_star * t)
+    precision_star = 1 / np.sqrt(N_ap * t)
+    precision_scn = np.sqrt(scn**2) / (N_ap * t)
+    precision_sky = np.sqrt(npix * (N_sky_image * t)) / (N_ap * t)
+    precision_dc = np.sqrt(npix * (N_dc_image * t)) / (N_ap * t)
+    precision_rn = np.sqrt(npix * (N_rn_image**2)) / (N_ap * t)
 
     image_precision = {
         "All": precision,
@@ -398,6 +435,10 @@ def get_precision(
         "t [s]": t,
         "well_depth [e/pix]": well_depth,
         "peak well_fill": well_fill,  # peak pixel
+        "peak pixel fraction": _peak_pixel_rate(
+            fwhm, 1.0, 0.0, 0.0, plate_scale, psf_peak
+        ),
+        "aperture fraction": in_aperture,
         "binning [mins]": binning,
         "read_time [s]": read_time,
         "binned images": nImages,

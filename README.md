@@ -24,6 +24,31 @@ Please see the [examples](https://github.com/ppp-one/mphot/tree/main/examples) f
 Note, it uses stellar parameters from "[A Modern Mean Dwarf Stellar Color and Effective Temperature Sequence](https://www.pas.rochester.edu/~emamajek/EEM_dwarf_UBVIJHK_colors_Teff.txt)".
 
 
+## Star shape
+
+By default, *mphot* gives stars a Gaussian shape to calculate the saturation, and puts all their light in the aperture. Real stars have fainter peaks and wider wings. To include this, add one of these to `props_sky`:
+
+- `psf_peak`: the fraction of the light of the star in its brightest detector pixel, for example 0.04. This changes the saturation only.
+- `psf`: a 2D array with an image of a star on the detector pixels, without sky. *mphot* divides it by its sum, then takes from it the brightest pixel and the fraction of the light in the aperture.
+
+```python
+import mphot
+import numpy as np
+
+# `props` is the same as in "Galaxies and nebulae" below.
+# A star with a Moffat shape. Use a measured image of a star if you have one.
+fwhm = 1.35 / 0.35  # seeing / plate scale [pix]
+y, x = np.indices((81, 81)) - 40
+psf = (1 + (2 ** (1 / 2.5) - 1) * 4 * (x**2 + y**2) / fwhm**2) ** -2.5
+
+props_sky = {"pwv": 2.5, "airmass": 1.2, "seeing": 1.35, "psf": psf}
+_, _, components = mphot.get_precision(props, props_sky, Teff=3000, distance=20)
+print(components["peak pixel fraction"], components["aperture fraction"])
+```
+
+The star shape is for one value of the seeing, so change both together. The array must be larger than the aperture, and wide enough to contain the faint wings, because *mphot* does not count the light out of the array. With a `psf`, you can also change `ap_rad` to find the aperture with the best precision.
+
+
 ## Galaxies and nebulae
 
 *mphot* also calculates exposures for images of galaxies and nebulae. Give the Messier, NGC or IC name and the SNR that you need:
