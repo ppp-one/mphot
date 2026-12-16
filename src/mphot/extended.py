@@ -37,6 +37,7 @@ from mphot.constants import (
 )
 from mphot.paths import DATAFILES_DIR, FLUX_CALIBRATION_DIR, system_response_path
 from mphot.precision import _peak_pixel_rate, convert_airmass, image_pixel
+from mphot.psf import star_shape
 from mphot.targets import Target, resolve_target
 
 H_C = 6.62607015e-34 * 2.99792458e8  # J m
@@ -534,8 +535,9 @@ def get_exposure_extended(
             "min_exp", "max_exp", "pixel_binning" and "pixel_binning_type".
 
         props_sky (dict): "pwv" [mm], "airmass", and optionally "seeing"
-            [arcsec] and "sky_factor", as for `get_precision`. mphot uses the
-            seeing only for "saturation magnitude [mag]".
+            [arcsec], "sky_factor", "psf" and "psf_peak", as for
+            `get_precision`. mphot uses the seeing and the star shape only for
+            "saturation magnitude [mag]".
 
         snr (float, optional): The SNR to get. Default is 10.
 
@@ -568,7 +570,7 @@ def get_exposure_extended(
             the Vega magnitude, in the filter band, of a star that fills its
             brightest pixel to well_fill in one sub-exposure. The star is on
             the centre of a pixel and has a Gaussian profile with the FWHM of
-            the seeing.
+            the seeing, unless "psf" or "psf_peak" gives its shape.
     """
 
     if isinstance(target, str):
@@ -737,8 +739,11 @@ def get_exposure_extended(
 
     # The brightest star that stays below the well fill in one sub-exposure.
     saturation_magnitude = None
-    if seeing is not None:
-        central = _peak_pixel_rate(seeing, 1.0, 0.0, 0.0, props["plate_scale"])
+    _, psf_peak = star_shape(props_sky)
+    if seeing is not None or psf_peak is not None:
+        central = _peak_pixel_rate(
+            seeing, 1.0, 0.0, 0.0, props["plate_scale"], psf_peak
+        )
         star_rate = (full / t_sub - background / k**2) / central  # e/s, whole star
         if star_rate > 0:
             saturation_magnitude = -2.5 * math.log10(
